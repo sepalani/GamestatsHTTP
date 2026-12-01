@@ -141,6 +141,26 @@ def pack_rows(row_total, rows, mode, data, handler):
     return message
 
 
+def walking_top_rows(gamename, category, mode, parsed_data, total, rows):
+    """Personal Trainer: Walking (mdamiiwalkds) category 120 top list.
+
+    The game accepts this list only with exactly 26 rows: it reads each
+    row's pid as a slot number and its score as a 32-bit value of a table
+    it keeps. With nothing stored, answer 26 zeroed rows, as Nintendo's
+    backend had no data to show there either.
+    """
+    if rows or gamename != "mdamiiwalkds" or category != 120 or mode != 1 \
+            or parsed_data.get("limit") != 26:
+        return total, rows
+    updated = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f").encode()
+    rows = [
+        {"order": i + 1, "pid": i, "score": 0, "region": 0,
+         "updated": updated, "data": b""}
+        for i in range(26)
+    ]
+    return len(rows), rows
+
+
 # Gamestats
 
 def root_download(handler, gamename, resource):
@@ -270,6 +290,9 @@ def client_get(handler, gamename, resource):
         gamename, pid, region, category, mode, parsed_data,
         handler.server.gamestats_db
     )
+    total, rows = walking_top_rows(
+        gamename, category, mode, parsed_data, total, rows
+    )
 
     # Generate response
     message = pack_rows(total, rows, mode, parsed_data, handler)
@@ -365,6 +388,9 @@ def client_get2(handler, gamename, resource):
     total, rows = gamestats_database.web_get2(
         gamename, pid, region, category, mode, parsed_data,
         handler.server.gamestats_db
+    )
+    total, rows = walking_top_rows(
+        gamename, category, mode, parsed_data, total, rows
     )
 
     # Generate response
