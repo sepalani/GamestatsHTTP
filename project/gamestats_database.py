@@ -54,6 +54,12 @@ def init(path=DATABASE_PATH):
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_ranking"
               " ON ranking (gamename, pid, region, category)")
 
+    # Personal Trainer: Walking, when everyone's steps reached each planet
+    c.execute("CREATE TABLE IF NOT EXISTS walking_arrivals"
+              " (gamename TEXT, region INT, planet INT, arrived DATETIME)")
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_walking_arrivals"
+              " ON walking_arrivals (gamename, region, planet)")
+
     # Smash Bros. Service
     c.execute("CREATE TABLE IF NOT EXISTS sbs_data"
               " (gamename TEXT, pid INT, sbs_type INT,"
@@ -107,6 +113,35 @@ def sort_rows(data, rows, mine=None):
     for i, row in enumerate(rows):
         rows[i]["order"] = i + 1
     return rows
+
+
+# Personal Trainer: Walking (mdamiiwalkds) sends each player's steps for a
+# month to the category of that month (1-12) and shows how far everyone's
+# steps together, at 70 cm per step, have travelled from Earth. The server
+# computes two lists the game reads as data rather than as rankings:
+#  - category 120, 26 rows: 13 64-bit step totals (all months, then months
+#    1-12); row pid 2k holds the high word of total k, pid 2k+1 the low word;
+#  - category 201, 7 rows: pid 0-5 are the minutes since 2000-01-01 when the
+#    total reached the Moon, Mars, Jupiter, Saturn, Uranus and Neptune (0 if
+#    not yet); pid 6 is a time the console clock must not be earlier than.
+WALKING_TOTALS_CATEGORY = 120
+WALKING_ARRIVALS_CATEGORY = 201
+WALKING_PLANET_STEPS = (  # the game's own milestones
+    548570000, 111914280000, 898185710000,
+    1824828570000, 3887700000000, 6210671420000
+)
+DS_EPOCH = datetime(2000, 1, 1)
+
+
+def ds_minutes(date):
+    """Minutes since 2000-01-01, as the DS clock counts them."""
+    return max(0, int((date - DS_EPOCH).total_seconds() // 60))
+
+
+def parse_updated(value):
+    if isinstance(value, bytes):
+        value = value.decode("ascii")
+    return datetime.strptime(value, "%Y-%m-%d %H:%M:%S.%f")
 
 
 def filter_bans():
@@ -465,6 +500,64 @@ class GamestatsDatabase(object):
             total = cursor.fetchone()["total"]
             return total, sort_rows(data, others, mine)
 
+    def walking_totals(self, gamename, region):
+        """Everyone's steps: [all months, month 1, ..., month 12]."""
+        with closing(self.conn.cursor()) as cursor:
+            cursor.execute(
+                "SELECT category, SUM(score) AS steps FROM ranking"
+                " WHERE gamename = :gamename AND region & :region"
+                " AND category BETWEEN 1 AND 12" + filter_bans() +
+                " GROUP BY category",
+                {"gamename": gamename, "region": region}
+            )
+            totals = [0] * 13
+            for row in cursor.fetchall():
+                totals[row["category"]] = row["steps"]
+            totals[0] = sum(totals[1:])
+            return totals
+
+    def web_get2_walking(self, gamename, region, category):
+        now = datetime.now()
+        updated = now.strftime("%Y-%m-%d %H:%M:%S.%f").encode("ascii")
+        totals = self.walking_totals(gamename, region)
+        if category == WALKING_TOTALS_CATEGORY:
+            values = []
+            for total in totals:
+                values += [total >> 32 & 0xFFFFFFFF, total & 0xFFFFFFFF]
+        else:
+            with closing(self.conn.cursor()) as cursor:
+                for planet, steps in enumerate(WALKING_PLANET_STEPS):
+                    if totals[0] >= steps:
+                        cursor.execute(
+                            "INSERT OR IGNORE INTO walking_arrivals"
+                            " VALUES (?,?,?,?)",
+                            (gamename, region, planet, now)
+                        )
+                self.conn.commit()
+                cursor.execute(
+                    "SELECT planet, arrived FROM walking_arrivals"
+                    " WHERE gamename = ? AND region = ?", (gamename, region)
+                )
+                arrived = {
+                    row["planet"]: ds_minutes(parse_updated(row["arrived"]))
+                    for row in cursor.fetchall()
+                }
+                # The journey's start: never ahead of a correctly set clock
+                cursor.execute(
+                    "SELECT MIN(updated) AS start FROM ranking"
+                    " WHERE gamename = ? AND region & ?"
+                    " AND category BETWEEN 1 AND 12", (gamename, region)
+                )
+                start = cursor.fetchone()["start"]
+            values = [arrived.get(i, 0) for i in range(6)]
+            values.append(ds_minutes(parse_updated(start)) if start else 0)
+        rows = [
+            dict(get2_dictrow(gamename, i, region, category, value, b"",
+                              updated), order=i + 1)
+            for i, value in enumerate(values)
+        ]
+        return len(rows), rows
+
     def web_get2(self, gamename, pid, region, category, mode, data):
         # Ban system
         if self.has_ban(gamename, pid, region):
@@ -475,6 +568,11 @@ class GamestatsDatabase(object):
             data["since"] = datetime.now() - timedelta(minutes=data["updated"])
         else:
             data["since"] = datetime(1970, 1, 1)
+
+        # Lists the server computes instead of ranking players
+        if gamename == "mdamiiwalkds" and mode == 1 and category in (
+                WALKING_TOTALS_CATEGORY, WALKING_ARRIVALS_CATEGORY):
+            return self.web_get2_walking(gamename, region, category)
 
         # Handle mode
         if mode == 0:
