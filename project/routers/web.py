@@ -458,6 +458,37 @@ class SBS(object):
         WINCOUNT_NOT_FOUND = -301
 
 
+def client_calc(handler, gamename, resource):
+    """GET /web/client/calc.asp route.
+
+    Format (query string): /calc.asp?pid=%d&hash=%s&data=%s
+     - pid: Player ID
+     - hash: SHA1(key.salt + challenge)
+     - data: Base64 urlsafe encoded data to upload
+
+    Used by Advance Wars: Days of Ruin (DSwars2ds). The request is a
+    checksum followed by 4 little-endian words whose meaning isn't known
+    yet, so they are only logged for now. "done" is the reply of a put
+    (the client library only rejects replies starting with "error:").
+    """
+    qs = urlparse.urlparse(resource).query
+    q = urlparse.parse_qs(qs)
+
+    # Generate challenge
+    if require_challenge(q, handler):
+        return
+
+    key = handler.get_gamekey(gamename)
+    data = decode_data(q["data"][0], int(q["pid"][0]), key)
+    words = struct.unpack_from("<{}I".format((len(data) - 4) // 4), data, 4)
+    handler.log_message("Calc request for {}: {}".format(gamename, words))
+
+    # Generate response
+    message = b"done"
+    message += gamestats_keys.do_hmac(key, message)
+    handler.send_message(message)
+
+
 def custom_test(handler, gamename, resource):
     pass
 
@@ -746,7 +777,8 @@ def handle_web_client(handler, gamename, resource):
         "get.asp": client_get,
         "get2.asp": client_get2,
         "put.asp": client_put,
-        "put2.asp": client_put2
+        "put2.asp": client_put2,
+        "calc.asp": client_calc
     })
 
 
