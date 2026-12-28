@@ -459,16 +459,17 @@ class SBS(object):
 
 
 def client_calc(handler, gamename, resource):
-    """GET /web/client/calc.asp route.
+    """GET /web/client/calc.asp and calc2.asp routes.
 
     Format (query string): /calc.asp?pid=%d&hash=%s&data=%s
      - pid: Player ID
      - hash: SHA1(key.salt + challenge)
      - data: Base64 urlsafe encoded data to upload
 
-    Used by Advance Wars: Days of Ruin (DSwars2ds). The request is a
-    checksum followed by 4 little-endian words whose meaning isn't known
-    yet, so they are only logged for now. "done" is the reply of a put
+    calc.asp is used by Advance Wars: Days of Ruin (DSwars2ds), calc2.asp by
+    its Japanese version, Famicom Wars DS (yakumods). The request is a
+    checksum followed by 4 little-endian words (calc) or 12 bytes (calc2)
+    whose meaning isn't known yet, so they are only logged for now. "done" is the reply of a put
     (the client library only rejects replies starting with "error:").
     """
     qs = urlparse.urlparse(resource).query
@@ -778,7 +779,8 @@ def handle_web_client(handler, gamename, resource):
         "get2.asp": client_get2,
         "put.asp": client_put,
         "put2.asp": client_put2,
-        "calc.asp": client_calc
+        "calc.asp": client_calc,
+        "calc2.asp": client_calc
     })
 
 
